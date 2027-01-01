@@ -69,7 +69,7 @@ pub fn toolchain_release_repo() -> Result<str, str> needs { std.os.Libc } {
 /// Release-archive platform suffix for the physical host (`macos-arm64`, `linux-x86_64`, or
 /// `linux-arm64`).
 /// Ignores `BLOOD_NATIVE_TARGET` cross-compilation overrides. Windows archives carry binary
-/// `.blood-proof-mtimes` metadata restored by `tools/install/install.ps1`, so Windows returns an explicit
+/// `.blood-proof-mtimes` metadata restored by the downloaded `install.ps1`, so Windows returns an explicit
 /// error pointing there rather than extracting without proof timestamps.
 pub fn toolchain_host_platform() -> Result<str, str> {
     let os = std.os.target()
@@ -82,15 +82,24 @@ priv fn toolchain_host_platform_for(os: std.os.Os, cpu: Option<std.os.CpuArch>) 
         (.MacOs, .Some(.Aarch64)) => Result.Ok("macos-arm64")
         (.Linux, .Some(.X86_64)) => Result.Ok("linux-x86_64")
         (.Linux, .Some(.Aarch64)) => Result.Ok("linux-arm64")
-        (.Windows, _) => Result.Err("automatic install is not yet supported on Windows; use tools/install/install.ps1 with -InstallRoot to preserve .blood-proof-mtimes")
+        (.Windows, _) => Result.Err("automatic install is not yet supported on Windows; download install.ps1 from the Blood release (see 'blood update') and run it with -InstallRoot to preserve .blood-proof-mtimes")
         _ => Result.Err("no prebuilt Blood toolchain archive for this host platform")
     }
 }
 
-/// Manual PowerShell command that installs `ver` into the Windows toolchain slot.
-priv fn tc_win_install_command(ver: str) -> str {
-    let slot = "$$env:LOCALAPPDATA\\Blood\\toolchains\\v$ver"
-    "tools/install/install.ps1 -InstallRoot \"$slot\" -Version $ver -NoPathUpdate"
+/// Release repo for Windows install guidance, falling back to the canonical repo when unset or invalid.
+priv fn tc_win_repo_or_default() -> str needs { std.os.Libc } {
+    match toolchain_release_repo() {
+        .Ok(repo) => repo
+        .Err(_) => TOOLCHAIN_DEFAULT_REPO
+    }
+}
+
+/// Inspectable PowerShell 7 sequence that downloads `install.ps1` for `ver` and installs into the Windows toolchain slot.
+priv fn tc_win_install_command(ver: str, repo: str) -> str {
+    let url = "https://raw.githubusercontent.com/$repo/v$ver/tools/install/install.ps1"
+    let args = "-Version '$ver' -Repo '$repo' -InstallRoot \"$$env:LOCALAPPDATA\\Blood\\toolchains\\v$ver\" -NoPathUpdate"
+    update_win_install_sequence(ver, url, args)
 }
 
 /// Release asset filename for version `ver` (`X.Y.Z`) and `platform`.
@@ -1883,7 +1892,9 @@ pub fn toolchain_install_from_local(
         return Result.Ok(bin_path)
     }
     if platform.starts_with("windows-") {
-        return Result.Err("automatic install is not yet supported on Windows; use tools/install/install.ps1 with -InstallRoot to preserve .blood-proof-mtimes")
+        let repo = if source_repo != "" { source_repo.clone() } else { tc_win_repo_or_default() }
+        let cmd = tc_win_install_command(ver, repo)
+        return Result.Err("automatic install is not yet supported on Windows (the installer restores .blood-proof-mtimes):\n$cmd")
     }
     let archive_name = toolchain_archive_name(ver, platform)
     let expected = toolchain_parse_sha256sums(sums_text, archive_name)?
@@ -2294,8 +2305,8 @@ priv fn toolchain_set_default_with(
         return .Err("invalid toolchain version '$ver': expected X.Y.Z (no leading 'v')")
     }
     if os is .Windows | .Wasm {
-        let hint = "use $TOOLCHAIN_ENV=$ver or tools/install/install.ps1"
-        return .Err("blood toolchain default is not yet supported on this platform; $hint")
+        let cmd = tc_win_install_command(ver, tc_win_repo_or_default())
+        return .Err("blood toolchain default is not yet supported on this platform; use $TOOLCHAIN_ENV=$ver, or install $ver on Windows:\n$cmd")
     }
     if tc_root == "" {
         return .Err("cannot determine toolchain directory (HOME/LOCALAPPDATA is unset or invalid)")
@@ -2655,9 +2666,9 @@ priv fn toolchain_check_pin_with(
             }
         }
         if !tc_install_complete_for(os, style, tc_root, version) {
-            let cmd = tc_win_install_command(version)
+            let cmd = tc_win_install_command(version, tc_win_repo_or_default())
             fail ToolchainPinError {
-                message: "toolchain $version is not installed; install it with `$cmd`",
+                message: "toolchain $version is not installed; install it on Windows:\n$cmd",
             }
         }
     }

@@ -3949,7 +3949,7 @@ test "toolchain_use_with rejects old pins and uninstalled Windows versions" {
         assert no_root_msg.contains("LOCALAPPDATA")
         assert tcm_read("$pkg_dir/package.blood")? == orig
 
-        // Windows refuses missing and binary-only slots with install.ps1 -InstallRoot guidance.
+        // Windows refuses missing and binary-only slots with a downloadable installer sequence.
         toolchain_write_win_bin(tc_root, "9.9.6", "MZ")?
         for missing_ver in ["9.9.9", "9.9.6"] {
             let res = toolchain_use_with(pkg_dir, missing_ver, .Windows, style, tc_root, running)
@@ -3957,7 +3957,12 @@ test "toolchain_use_with rejects old pins and uninstalled Windows versions" {
                 assert false
                 return
             }
-            assert msg.contains("tools/install/install.ps1 -InstallRoot")
+            let url = "https://raw.githubusercontent.com/anomalyco/blood/v$missing_ver/tools/install/install.ps1"
+            assert msg.contains(url)
+            assert msg.contains("Invoke-WebRequest -Uri '$url' -OutFile $$installer")
+            assert msg.contains("-Repo 'anomalyco/blood'")
+            assert msg.contains("-InstallRoot \"$$env:LOCALAPPDATA\\Blood\\toolchains\\v$missing_ver\" -NoPathUpdate")
+            assert msg.contains("pwsh -NoProfile -File $$installer -Version '$missing_ver'")
             assert msg.contains(missing_ver)
             assert !msg.contains("blood toolchain install")
             assert tcm_read("$pkg_dir/package.blood")? == orig
