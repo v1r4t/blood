@@ -398,6 +398,11 @@ priv fn update_win_install_ps1_args(
     update_win_install_ps1_args_for_root(version, repo, sha256, install_root, path_update)
 }
 
+/// Render the inspectable PowerShell 7 download, inspect, run, and cleanup sequence.
+priv fn update_win_install_sequence(version: str, url: str, args: str) -> str {
+    "  $$installer = Join-Path ([System.IO.Path]::GetTempPath()) \"blood-install-$version-$$([guid]::NewGuid().ToString('N')).ps1\"\n  Invoke-WebRequest -Uri '$url' -OutFile $$installer\n  # Inspect $$installer before running:\n  pwsh -NoProfile -File $$installer $args\n  Remove-Item -LiteralPath $$installer -ErrorAction SilentlyContinue"
+}
+
 /// Render inspectable PowerShell 7 instructions pinned to the selected release, repo, and digest.
 priv fn update_win_install_instructions(
     version: str,
@@ -410,8 +415,9 @@ priv fn update_win_install_instructions(
         version, repo, .Some(sha256.clone()), self_exe, tc_root,
     )?
     let url = "https://raw.githubusercontent.com/$repo/v$version/tools/install/install.ps1"
+    let sequence = update_win_install_sequence(version, url, args)
     let activation = activation_opt ?? ""
-    Result.Ok("Run in PowerShell 7 (pwsh) to download, inspect, and install on Windows:\n  $$installer = Join-Path ([System.IO.Path]::GetTempPath()) \"blood-install-$version-$$([guid]::NewGuid().ToString('N')).ps1\"\n  Invoke-WebRequest -Uri '$url' -OutFile $$installer\n  # Inspect $$installer before running:\n  pwsh -NoProfile -File $$installer $args\n  Remove-Item -LiteralPath $$installer -ErrorAction SilentlyContinue\n$activation")
+    Result.Ok("Run in PowerShell 7 (pwsh) to download, inspect, and install on Windows:\n$sequence\n$activation")
 }
 
 /// Whether normalized exe lives inside <norm_root><sep>toolchains<sep>v<ver><sep>.
