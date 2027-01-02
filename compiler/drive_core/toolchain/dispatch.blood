@@ -360,12 +360,13 @@ priv fn toolchain_missing_message_for(
     policy: ToolchainInstallPolicy,
     source: ToolchainPinSource,
     current_version: str = blood.BLOOD_VERSION,
+    repo: str = TOOLCHAIN_DEFAULT_REPO,
 ) -> str {
     let upgrade = toolchain_upgrade_hint_for(os, version, source, current_version)
     if os is .Windows {
-        let cmd = tc_win_install_command(version)
-        let head = "toolchain $version is not installed; install it with `$cmd`"
-        return "$head (or set $TOOLCHAIN_ENV=local)$upgrade"
+        let cmd = tc_win_install_command(version, repo)
+        let head = "toolchain $version is not installed; install it on Windows:\n$cmd"
+        return "$head\n(or set $TOOLCHAIN_ENV=local)$upgrade"
     }
     let override_hint = match policy {
         .Prompt => "$TOOLCHAIN_AUTO_ENV=1 or $TOOLCHAIN_ENV=local"
@@ -381,8 +382,8 @@ priv fn toolchain_missing_message(
     policy: ToolchainInstallPolicy,
     source: ToolchainPinSource,
     current_version: str = blood.BLOOD_VERSION,
-) -> str {
-    toolchain_missing_message_for(std.os.target(), version, policy, source, current_version)
+) -> str needs { std.os.Libc } {
+    toolchain_missing_message_for(std.os.target(), version, policy, source, current_version, tc_win_repo_or_default())
 }
 
 /// Run-in-place notice for `blood lsp` when a manifest-pinned toolchain is not installed on `os`.
@@ -390,15 +391,15 @@ priv fn toolchain_lsp_missing_notice_for(
     os: std.os.Os,
     version: str,
     current_version: str,
+    repo: str = TOOLCHAIN_DEFAULT_REPO,
 ) -> str {
     let head = "toolchain $version is not installed; running $current_version instead"
     if os is .Windows {
-        let cmd = tc_win_install_command(version)
-        return "$head (install it with `$cmd`)"
+        let cmd = tc_win_install_command(version, repo)
+        return "$head:\n$cmd"
     }
     "$head (run `blood toolchain install $version` to install it)"
 }
-
 @derive(Copy)
 priv enum ToolchainRequestKind {
     Version
@@ -504,7 +505,7 @@ priv fn toolchain_plan_dispatch(
         if toolchain_manifest_fallback(
             source,
             request,
-            toolchain_lsp_missing_notice_for(std.os.target(), target, current_version),
+            toolchain_lsp_missing_notice_for(std.os.target(), target, current_version, tc_win_repo_or_default()),
         ) is .Some(plan) {
             return plan
         }

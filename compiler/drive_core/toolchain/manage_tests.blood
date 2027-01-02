@@ -3413,6 +3413,8 @@ test "toolchain_host_platform_for maps supported hosts including linux-arm64 and
         return
     }
     assert win_x64.contains("install.ps1")
+    assert win_x64.contains("-InstallRoot") && win_x64.contains(".blood-proof-mtimes")
+    assert !win_x64.contains("blood update")
 
     let Result.Err(win_arm64) = toolchain_host_platform_for(std.os.Os.Windows, Option.Some(std.os.CpuArch.Aarch64)) else {
         assert false
@@ -3443,6 +3445,21 @@ test "toolchain_host_platform_for maps supported hosts including linux-arm64 and
         return
     }
     assert mac_none.contains("no prebuilt")
+}
+
+test "Windows install guidance names the requested version and repo install.ps1" {
+    let msg = tc_win_install_guidance("0.1.2", "acme/blood-fork")
+    let url = "https://raw.githubusercontent.com/acme/blood-fork/v0.1.2/tools/install/install.ps1"
+    assert msg.contains("Invoke-WebRequest -Uri '$url' -OutFile $$installer")
+    assert msg.contains("-Repo 'acme/blood-fork'")
+    assert msg.contains("-InstallRoot \"$$env:LOCALAPPDATA\\Blood\\toolchains\\v0.1.2\" -NoPathUpdate")
+    assert msg.contains("-InstallRoot") && msg.contains(".blood-proof-mtimes")
+    assert !msg.contains("blood update")
+
+    let custom = "D:\\custom\\Blood\\toolchains\\v0.1.2"
+    let custom_msg = tc_win_install_guidance("0.1.2", "acme/blood-fork", custom)
+    assert custom_msg.contains("-InstallRoot '$custom' -NoPathUpdate")
+    assert !custom_msg.contains("$$env:LOCALAPPDATA")
 }
 
 test "toolchain_install_from_local unpacks .tar.gz once via gzip, falls back to tar -z, and fails closed on corrupt gzip" {
@@ -3921,6 +3938,14 @@ test "toolchain_use_with rejects old pins and uninstalled Windows versions" {
     provide { std.os.Libc } {
         let root = std.os.temp_dir(host_temp_dir(), "tc-win-use")?
         defer tcm_rm_rf(root)
+        let prev_tc_repo = tcm_env_var(TOOLCHAIN_REPO_ENV)
+        let prev_rel_repo = tcm_env_var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        defer {
+            tcm_restore_env(TOOLCHAIN_REPO_ENV, prev_tc_repo)
+            tcm_restore_env(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, prev_rel_repo)
+        }
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
         let style = host_path_style()
         let tc_root = "$root/tc"
         let pkg_dir = "$root/app"
@@ -3949,7 +3974,7 @@ test "toolchain_use_with rejects old pins and uninstalled Windows versions" {
         assert no_root_msg.contains("LOCALAPPDATA")
         assert tcm_read("$pkg_dir/package.blood")? == orig
 
-        // Windows refuses missing and binary-only slots with install.ps1 -InstallRoot guidance.
+        // Windows refuses missing and binary-only slots with a downloadable installer sequence.
         toolchain_write_win_bin(tc_root, "9.9.6", "MZ")?
         for missing_ver in ["9.9.9", "9.9.6"] {
             let res = toolchain_use_with(pkg_dir, missing_ver, .Windows, style, tc_root, running)
@@ -3957,7 +3982,12 @@ test "toolchain_use_with rejects old pins and uninstalled Windows versions" {
                 assert false
                 return
             }
-            assert msg.contains("tools/install/install.ps1 -InstallRoot")
+            let url = "https://raw.githubusercontent.com/anomalyco/blood/v$missing_ver/tools/install/install.ps1"
+            assert msg.contains(url)
+            assert msg.contains("Invoke-WebRequest -Uri '$url' -OutFile $$installer")
+            assert msg.contains("-Repo 'anomalyco/blood'")
+            assert msg.contains("-InstallRoot \"$$env:LOCALAPPDATA\\Blood\\toolchains\\v$missing_ver\" -NoPathUpdate")
+            assert msg.contains("pwsh -NoProfile -File $$installer -Version '$missing_ver'")
             assert msg.contains(missing_ver)
             assert !msg.contains("blood toolchain install")
             assert tcm_read("$pkg_dir/package.blood")? == orig

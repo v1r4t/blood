@@ -49,11 +49,35 @@ priv fn toolchain_test_host_root(raw: str) -> str {
 /// Assert `message` tells the user to install `ver` with the host's supported command.
 priv fn toolchain_assert_missing_hint(message: str, ver: str) {
     if std.os.target() is .Windows {
-        assert message.contains("tools/install/install.ps1 -InstallRoot")
+        let url = "https://raw.githubusercontent.com/anomalyco/blood/v$ver/tools/install/install.ps1"
+        assert message.contains("Invoke-WebRequest -Uri '$url' -OutFile $$installer")
+        assert message.contains("-Repo 'anomalyco/blood'")
+        assert message.contains("-InstallRoot \"$$env:LOCALAPPDATA\\Blood\\toolchains\\v$ver\" -NoPathUpdate")
         assert message.contains(ver)
         assert !message.contains("blood toolchain install")
     } else {
         assert message.contains("blood toolchain install $ver")
+    }
+}
+
+/// Clear both release-repo overrides before generating hints that assert the canonical repo.
+priv fn tc_test_clear_repo_env() -> (Option<str>, Option<str>) needs { std.os.Libc } {
+    let prev_tc = provide { std.sys.SystemEnv } { std.sys.Env.var(TOOLCHAIN_REPO_ENV) }
+    let prev_rel = provide { std.sys.SystemEnv } { std.sys.Env.var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV) }
+    host_unsetenv(TOOLCHAIN_REPO_ENV)
+    host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+    (prev_tc, prev_rel)
+}
+
+priv fn tc_test_restore_repo_env(saved: (Option<str>, Option<str>)) needs { std.os.Libc } {
+    let (prev_tc, prev_rel) = saved
+    match prev_tc {
+        Option.Some(v) => host_setenv(TOOLCHAIN_REPO_ENV, v)
+        Option.None => host_unsetenv(TOOLCHAIN_REPO_ENV)
+    }
+    match prev_rel {
+        Option.Some(v) => host_setenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, v)
+        Option.None => host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
     }
 }
 
@@ -201,6 +225,8 @@ test "toolchain_plan_dispatch handles skip guards, climbing, precedence, miss, a
     provide { std.os.Libc } {
         let root = toolchain_test_host_root(std.os.temp_dir(host_temp_dir(), "tc-dispatch")?)
         defer tc_test_rm_rf(root)
+        let saved_repo_env = tc_test_clear_repo_env()
+        defer tc_test_restore_repo_env(saved_repo_env)
         let flavor = std.path.host_flavor()
         let tc_root = std.path.join_in(flavor, root, "blood-home")
         let ws = std.path.join_in(flavor, root, "repo")
@@ -712,6 +738,8 @@ test "toolchain_plan_dispatch skips auto-install for --version, -V, and version 
     provide { std.os.Libc } {
         let root = std.os.temp_dir(host_temp_dir(), "tc-dispatch-version")?
         defer tc_test_rm_rf(root)
+        let saved_repo_env = tc_test_clear_repo_env()
+        defer tc_test_restore_repo_env(saved_repo_env)
         let tc_root = "$root/blood-home"
         let ws = "$root/ws"
         let solo = "$root/solo"
@@ -898,6 +926,8 @@ test "toolchain_plan_dispatch runs lsp in place with a notice instead of prompti
     provide { std.os.Libc } {
         let root = std.os.temp_dir(host_temp_dir(), "tc-dispatch-lsp")?
         defer tc_test_rm_rf(root)
+        let saved_repo_env = tc_test_clear_repo_env()
+        defer tc_test_restore_repo_env(saved_repo_env)
         let tc_root = "$root/blood-home"
         let ws = "$root/ws"
         let old_ws = "$root/old"
@@ -979,16 +1009,25 @@ test "toolchain_plan_dispatch runs lsp in place with a notice instead of prompti
     }
 }
 
-test "toolchain missing hints name install.ps1 on Windows and toolchain install on POSIX" {
+test "toolchain missing hints print the downloadable installer on Windows and toolchain install on POSIX" {
     let policies: Vec<ToolchainInstallPolicy> = [.Deny, .Prompt, .Auto]
     for policy in policies {
         let win_msg = toolchain_missing_message_for(.Windows, "9.9.9", policy, .Env)
-        assert win_msg.contains("tools/install/install.ps1 -InstallRoot")
+        let win_url = "https://raw.githubusercontent.com/anomalyco/blood/v9.9.9/tools/install/install.ps1"
+        assert win_msg.contains("Invoke-WebRequest -Uri '$win_url' -OutFile $$installer")
+        assert win_msg.contains("-Repo 'anomalyco/blood'")
+        assert win_msg.contains("-InstallRoot \"$$env:LOCALAPPDATA\\Blood\\toolchains\\v9.9.9\" -NoPathUpdate")
         assert win_msg.contains("v9.9.9")
         assert win_msg.contains("BLOOD_TOOLCHAIN=local")
+        assert win_msg.contains("Remove-Item -LiteralPath $$installer -ErrorAction SilentlyContinue\n(or set BLOOD_TOOLCHAIN=local)")
         assert !win_msg.contains("blood toolchain install")
         assert !win_msg.contains("BLOOD_TOOLCHAIN_AUTO=1")
     }
+    let fork_msg = toolchain_missing_message_for(.Windows, "9.9.9", .Deny, .Env, "0.0.26", "acme/blood-fork")
+    let fork_url = "https://raw.githubusercontent.com/acme/blood-fork/v9.9.9/tools/install/install.ps1"
+    assert fork_msg.contains("Invoke-WebRequest -Uri '$fork_url' -OutFile $$installer")
+    assert fork_msg.contains("-Repo 'acme/blood-fork'")
+    assert !fork_msg.contains("anomalyco/blood")
     let manifest_src = ToolchainPinSource.Manifest { path: "package.blood" }
     let posix_prompt = toolchain_missing_message_for(.Linux, "9.9.9", .Prompt, manifest_src, "0.0.26")
     assert posix_prompt.contains("blood toolchain install 9.9.9")
@@ -1011,7 +1050,9 @@ test "toolchain missing hints name install.ps1 on Windows and toolchain install 
     let win_newer = toolchain_missing_message_for(.Windows, "9.9.9", .Deny, manifest_src, "0.0.26")
     assert win_newer.contains(win_guide) && !win_newer.contains("to upgrade this checkout")
     let win_lsp = toolchain_lsp_missing_notice_for(.Windows, "9.9.9", "0.0.22")
-    assert win_lsp.contains("tools/install/install.ps1 -InstallRoot")
+    let lsp_url = "https://raw.githubusercontent.com/anomalyco/blood/v9.9.9/tools/install/install.ps1"
+    assert win_lsp.contains("Invoke-WebRequest -Uri '$lsp_url' -OutFile $$installer")
+    assert win_lsp.contains("-InstallRoot \"$$env:LOCALAPPDATA\\Blood\\toolchains\\v9.9.9\" -NoPathUpdate")
     assert win_lsp.contains("0.0.22")
     assert !win_lsp.contains("blood toolchain install")
     let posix_lsp = toolchain_lsp_missing_notice_for(.Linux, "9.9.9", "0.0.22")
