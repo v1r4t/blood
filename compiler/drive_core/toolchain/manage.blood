@@ -82,7 +82,7 @@ priv fn toolchain_host_platform_for(os: std.os.Os, cpu: Option<std.os.CpuArch>) 
         (.MacOs, .Some(.Aarch64)) => Result.Ok("macos-arm64")
         (.Linux, .Some(.X86_64)) => Result.Ok("linux-x86_64")
         (.Linux, .Some(.Aarch64)) => Result.Ok("linux-arm64")
-        (.Windows, _) => Result.Err("automatic install is not yet supported on Windows; download install.ps1 from the Blood release (see 'blood update') and run it with -InstallRoot to preserve .blood-proof-mtimes")
+        (.Windows, _) => Result.Err("automatic install is not yet supported on Windows; download install.ps1 for the requested version and run it with -InstallRoot to preserve .blood-proof-mtimes")
         _ => Result.Err("no prebuilt Blood toolchain archive for this host platform")
     }
 }
@@ -95,11 +95,23 @@ priv fn tc_win_repo_or_default() -> str needs { std.os.Libc } {
     }
 }
 
-/// Inspectable PowerShell 7 sequence that downloads `install.ps1` for `ver` and installs into the Windows toolchain slot.
-priv fn tc_win_install_command(ver: str, repo: str) -> str {
+/// Inspectable PowerShell 7 sequence that downloads `install.ps1` for `ver` and installs into
+/// `install_slot` (or the default `%LOCALAPPDATA%\Blood` slot when empty).
+priv fn tc_win_install_command(ver: str, repo: str, install_slot: str = "") -> str {
     let url = "https://raw.githubusercontent.com/$repo/v$ver/tools/install/install.ps1"
-    let args = "-Version '$ver' -Repo '$repo' -InstallRoot \"$$env:LOCALAPPDATA\\Blood\\toolchains\\v$ver\" -NoPathUpdate"
+    let slot = if install_slot != "" {
+        "-InstallRoot ${ps_single_quote(install_slot)}"
+    } else {
+        "-InstallRoot \"$$env:LOCALAPPDATA\\Blood\\toolchains\\v$ver\""
+    }
+    let args = "-Version '$ver' -Repo '$repo' $slot -NoPathUpdate"
     update_win_install_sequence(ver, url, args)
+}
+
+/// Version- and repo-specific Windows unsupported-install guidance with the downloadable installer sequence.
+priv fn tc_win_install_guidance(ver: str, repo: str, install_slot: str = "") -> str {
+    let cmd = tc_win_install_command(ver, repo, install_slot)
+    "automatic install is not yet supported on Windows; run install.ps1 with -InstallRoot to preserve .blood-proof-mtimes:\n$cmd"
 }
 
 /// Release asset filename for version `ver` (`X.Y.Z`) and `platform`.
@@ -1893,8 +1905,7 @@ pub fn toolchain_install_from_local(
     }
     if platform.starts_with("windows-") {
         let repo = if source_repo != "" { source_repo.clone() } else { tc_win_repo_or_default() }
-        let cmd = tc_win_install_command(ver, repo)
-        return Result.Err("automatic install is not yet supported on Windows (the installer restores .blood-proof-mtimes):\n$cmd")
+        return Result.Err(tc_win_install_guidance(ver, repo))
     }
     let archive_name = toolchain_archive_name(ver, platform)
     let expected = toolchain_parse_sha256sums(sums_text, archive_name)?
@@ -2133,6 +2144,10 @@ priv fn toolchain_install_inner(
     }
     if env_switch_on(env_text(TOOLCHAIN_OFFLINE_ENV)) {
         return Result.Err("cannot install toolchain $ver while offline (BLOOD_OFFLINE=1)")
+    }
+    if std.os.target() is .Windows {
+        let slot = tc_version_dir_for(host_path_style(), clean, ver).replace("/", "\\")
+        return Result.Err(tc_win_install_guidance(ver, repo, slot))
     }
     let platform = toolchain_host_platform()?
     if !quiet && pre_notice != "" {

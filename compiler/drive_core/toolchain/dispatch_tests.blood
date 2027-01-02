@@ -60,6 +60,27 @@ priv fn toolchain_assert_missing_hint(message: str, ver: str) {
     }
 }
 
+/// Clear both release-repo overrides before generating hints that assert the canonical repo.
+priv fn tc_test_clear_repo_env() -> (Option<str>, Option<str>) needs { std.os.Libc } {
+    let prev_tc = provide { std.sys.SystemEnv } { std.sys.Env.var(TOOLCHAIN_REPO_ENV) }
+    let prev_rel = provide { std.sys.SystemEnv } { std.sys.Env.var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV) }
+    host_unsetenv(TOOLCHAIN_REPO_ENV)
+    host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+    (prev_tc, prev_rel)
+}
+
+priv fn tc_test_restore_repo_env(saved: (Option<str>, Option<str>)) needs { std.os.Libc } {
+    let (prev_tc, prev_rel) = saved
+    match prev_tc {
+        Option.Some(v) => host_setenv(TOOLCHAIN_REPO_ENV, v)
+        Option.None => host_unsetenv(TOOLCHAIN_REPO_ENV)
+    }
+    match prev_rel {
+        Option.Some(v) => host_setenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, v)
+        Option.None => host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+    }
+}
+
 test "toolchain version validation accepts strict X.Y.Z and rejects malformed pins" {
     for ok in ["0.0.1", "0.0.16", "1.2.3", "10.20.300", "0.10.0"] {
         assert pkg_toolchain_version_ok(ok)
@@ -204,6 +225,8 @@ test "toolchain_plan_dispatch handles skip guards, climbing, precedence, miss, a
     provide { std.os.Libc } {
         let root = toolchain_test_host_root(std.os.temp_dir(host_temp_dir(), "tc-dispatch")?)
         defer tc_test_rm_rf(root)
+        let saved_repo_env = tc_test_clear_repo_env()
+        defer tc_test_restore_repo_env(saved_repo_env)
         let flavor = std.path.host_flavor()
         let tc_root = std.path.join_in(flavor, root, "blood-home")
         let ws = std.path.join_in(flavor, root, "repo")
@@ -715,6 +738,8 @@ test "toolchain_plan_dispatch skips auto-install for --version, -V, and version 
     provide { std.os.Libc } {
         let root = std.os.temp_dir(host_temp_dir(), "tc-dispatch-version")?
         defer tc_test_rm_rf(root)
+        let saved_repo_env = tc_test_clear_repo_env()
+        defer tc_test_restore_repo_env(saved_repo_env)
         let tc_root = "$root/blood-home"
         let ws = "$root/ws"
         let solo = "$root/solo"
@@ -901,6 +926,8 @@ test "toolchain_plan_dispatch runs lsp in place with a notice instead of prompti
     provide { std.os.Libc } {
         let root = std.os.temp_dir(host_temp_dir(), "tc-dispatch-lsp")?
         defer tc_test_rm_rf(root)
+        let saved_repo_env = tc_test_clear_repo_env()
+        defer tc_test_restore_repo_env(saved_repo_env)
         let tc_root = "$root/blood-home"
         let ws = "$root/ws"
         let old_ws = "$root/old"
